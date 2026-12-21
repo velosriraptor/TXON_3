@@ -1,11 +1,11 @@
 """
-DocuMind AI – Split-Pane Interactive Document Book & Grounded Q&A Assistant.
+DocuMind AI – Split-Pane Interactive Document Book & AI Insights Assistant.
 
 Entry point orchestrating:
 - Theme state & CSS variable injection (`ui.theme`)
 - Slim top bar, empty/ready state, and split-pane workspace (`ui.layout`)
 - 3D open-book document viewer (`ui.book`)
-- Existing PDF/TXT processing (`document_processor`) and grounded Gemini RAG (`rag_pipeline`)
+- PDF/TXT processing (`document_processor`) and Gemini summary/takeaways (`rag_pipeline`)
 """
 
 from __future__ import annotations
@@ -36,11 +36,6 @@ def _default_book_state() -> dict:
     """Return a clean initial state dictionary for the 3D book component."""
     return {
         "current_page": 1,
-        "from_page": 1,
-        "target_pages": [],
-        "active_source": None,
-        "flip_id": 0,
-        "rendered_flip_id": -1,
         "mode": "idle",
         "status_label": "Ready",
     }
@@ -58,11 +53,9 @@ def init_session_state() -> None:
         "doc_hash": None,
         "last_attempted_hash": None,
         "rag_pipeline": None,
-        "chat_history": [],
         "summary_text": None,
         "takeaways_text": None,
         "upload_error": None,
-        "pending_chat_question": None,
         "pending_insight": None,
         "book": _default_book_state(),
     }
@@ -72,16 +65,14 @@ def init_session_state() -> None:
 
 
 def reset_document_state(clear_staged: bool = True) -> None:
-    """Reset document, caches, chat history, and book state when switching or removing files."""
+    """Reset document, caches, insights, and book state when switching or removing files."""
     st.session_state["doc_ready"] = False
     st.session_state["doc_cache"] = {}
     st.session_state["processed_doc"] = None
     st.session_state["doc_hash"] = None
     st.session_state["rag_pipeline"] = None
-    st.session_state["chat_history"] = []
     st.session_state["summary_text"] = None
     st.session_state["takeaways_text"] = None
-    st.session_state["pending_chat_question"] = None
     st.session_state["pending_insight"] = None
     st.session_state["book"] = _default_book_state()
     if clear_staged:
@@ -185,11 +176,6 @@ def generate_staged_document() -> None:
             st.session_state["doc_ready"] = True
             st.session_state["book"] = {
                 "current_page": 1,
-                "from_page": 1,
-                "target_pages": [1],
-                "active_source": None,
-                "flip_id": 1,
-                "rendered_flip_id": -1,
                 "mode": "open",
                 "status_label": f"Opened {processed_doc.page_count} pages",
             }

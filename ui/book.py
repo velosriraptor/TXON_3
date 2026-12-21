@@ -3,7 +3,7 @@ Self-contained 3D Open-Book HTML/CSS/JS component for DocuMind AI.
 
 Renders inside `streamlit.components.v1.html` with vanilla CSS 3D transforms,
 virtualized spread rendering, theme token injection, cover-opening animation,
-sequential AI page-traversal flips, and character-offset passage highlighting.
+and quick skimming during summary/key-takeaway generation.
 """
 
 from __future__ import annotations
@@ -35,12 +35,8 @@ def build_book_html(
     filename: str,
     file_type: str,
     doc_hash: str,
-    highlights: dict[int, list[dict[str, Any]]],
     theme: str,
-    from_page: int,
-    target_pages: list[int],
-    rest_page: int,
-    flip_id: int,
+    current_page: int = 1,
     mode: str = "idle",
     status_label: str = "",
 ) -> str:
@@ -53,11 +49,7 @@ def build_book_html(
         "fileType": file_type.upper(),
         "docHash": doc_hash,
         "pages": _serialize_pages(pages),
-        "highlights": {str(k): v for k, v in highlights.items()},
-        "fromPage": max(1, from_page),
-        "targetPages": [max(1, p) for p in target_pages],
-        "restPage": max(1, rest_page),
-        "flipId": flip_id,
+        "currentPage": max(1, current_page),
         "mode": mode,
         "statusLabel": status_label,
     }
@@ -275,16 +267,6 @@ html, body {{
   flex-shrink: 0;
 }}
 
-.page-cite-tag {{
-  color: var(--dm-accent);
-  background: var(--dm-accent-soft);
-  border: 1px solid var(--dm-accent-border);
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-weight: 600;
-  font-size: 10.5px;
-}}
-
 .page-scroll {{
   flex: 1;
   min-height: 0;
@@ -329,19 +311,6 @@ html, body {{
   font-size: 11px;
   color: var(--dm-muted);
   flex-shrink: 0;
-}}
-
-/* AI Citation Highlighting */
-mark.dm-hl {{
-  background: var(--dm-highlight-bg);
-  color: var(--dm-paper-text);
-  border-bottom: 2px solid var(--dm-accent);
-  border-radius: 3px;
-  padding: 1px 2px;
-}}
-
-mark.dm-hl.is-active {{
-  box-shadow: 0 0 0 2px var(--dm-accent-soft);
 }}
 
 /* 3D Cover Opening Overlay */
@@ -595,7 +564,7 @@ mark.dm-hl.is-active {{
   let isAnimating = false;
 
   const storageKey = 'dm_book_pos_' + DATA.docHash;
-  const flipSeenKey = 'dm_book_flip_' + DATA.docHash;
+  const openedKey = 'dm_book_opened_' + DATA.docHash;
 
   function spreadForPage(pageNum) {{
     const clamped = Math.max(1, Math.min(totalPages, pageNum || 1));
@@ -616,67 +585,11 @@ mark.dm-hl.is-active {{
       .replace(/'/g, '&#39;');
   }}
 
-  function renderHighlightedText(pageObj) {{
+  function renderPageText(pageObj) {{
     if (!pageObj || pageObj.is_empty || !pageObj.text) {{
       return '<div class="page-empty">No extractable text on this page</div>';
     }}
-    const text = pageObj.text;
-    const pageHighlights = (DATA.highlights && DATA.highlights[String(pageObj.page_number)]) || [];
-    if (!pageHighlights.length) {{
-      return formatParagraphs(escapeHtml(text));
-    }}
-
-    // Resolve non-overlapping character ranges within this page.
-    const spans = [];
-    for (const hl of pageHighlights) {{
-      let s = typeof hl.start_char === 'number' ? hl.start_char : -1;
-      let e = typeof hl.end_char === 'number' ? hl.end_char : -1;
-      if (s < 0 || e <= s || e > text.length) {{
-        const needle = (hl.snippet || '').trim().slice(0, 120);
-        if (needle) {{
-          const idx = text.toLowerCase().indexOf(needle.toLowerCase());
-          if (idx !== -1) {{
-            s = idx;
-            e = idx + needle.length;
-          }}
-        }}
-      }}
-      if (s >= 0 && e > s && e <= text.length) {{
-        spans.push({{ start: s, end: e, active: !!hl.active }});
-      }}
-    }}
-
-    if (!spans.length) {{
-      return formatParagraphs(escapeHtml(text));
-    }}
-
-    spans.sort((a, b) => a.start - b.start || (b.active ? 1 : 0) - (a.active ? 1 : 0));
-    const merged = [];
-    for (const sp of spans) {{
-      const prev = merged[merged.length - 1];
-      if (prev && sp.start < prev.end) {{
-        prev.end = Math.max(prev.end, sp.end);
-        prev.active = prev.active || sp.active;
-      }} else {{
-        merged.push({{ ...sp }});
-      }}
-    }}
-
-    let html = '';
-    let cursor = 0;
-    for (const sp of merged) {{
-      if (sp.start > cursor) {{
-        html += escapeHtml(text.slice(cursor, sp.start));
-      }}
-      const cls = sp.active ? 'dm-hl is-active' : 'dm-hl';
-      const attr = sp.active ? ' data-active-hl="true"' : '';
-      html += '<mark class="' + cls + '"' + attr + '>' + escapeHtml(text.slice(sp.start, sp.end)) + '</mark>';
-      cursor = sp.end;
-    }}
-    if (cursor < text.length) {{
-      html += escapeHtml(text.slice(cursor));
-    }}
-    return formatParagraphs(html);
+    return formatParagraphs(escapeHtml(pageObj.text));
   }}
 
   function formatParagraphs(htmlText) {{
@@ -689,21 +602,13 @@ mark.dm-hl.is-active {{
       return '<div class="page-leaf blank-end ' + sideClass + '"><div class="page-empty">End of document</div></div>';
     }}
     const pageObj = pages[pageIndex];
-    const pageHighlights = (DATA.highlights && DATA.highlights[String(pageObj.page_number)]) || [];
-    const citeNums = pageHighlights
-      .map(h => h.citation_num)
-      .filter((v, i, arr) => v && arr.indexOf(v) === i);
-    const citeBadge = citeNums.length
-      ? '<span class="page-cite-tag">' + citeNums.map(n => '[' + n + ']').join(' ') + '</span>'
-      : '';
 
     return (
       '<article class="page-leaf ' + sideClass + '" data-page="' + pageObj.page_number + '">' +
         '<div class="page-header">' +
           '<span>' + escapeHtml(DATA.filename) + '</span>' +
-          citeBadge +
         '</div>' +
-        '<div class="page-scroll">' + renderHighlightedText(pageObj) + '</div>' +
+        '<div class="page-scroll">' + renderPageText(pageObj) + '</div>' +
         '<div class="page-footer">' +
           '<span>Page ' + pageObj.page_number + '</span>' +
           '<span>' + totalPages + ' total</span>' +
@@ -712,8 +617,7 @@ mark.dm-hl.is-active {{
     );
   }}
 
-  // Virtualized rendering: only build DOM for the visible spread (1 or 2 pages),
-  // pre-warm nearby spread metadata lazily, and scroll active highlight into view.
+  // Virtualized rendering: only build DOM for the visible spread (1 or 2 pages).
   function renderSpread(spreadIdx) {{
     currentSpread = Math.max(0, Math.min(maxSpreadIndex(), spreadIdx));
     spreadEl.classList.toggle('single-mode', singleMode);
@@ -741,13 +645,6 @@ mark.dm-hl.is-active {{
     try {{
       window.sessionStorage.setItem(storageKey, String(currentSpread));
     }} catch (e) {{}}
-
-    requestAnimationFrame(() => {{
-      const activeMark = spreadEl.querySelector('mark[data-active-hl="true"]') || spreadEl.querySelector('mark.dm-hl');
-      if (activeMark) {{
-        activeMark.scrollIntoView({{ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' }});
-      }}
-    }});
   }}
 
   function setStatus(text, isActive) {{
@@ -872,39 +769,19 @@ mark.dm-hl.is-active {{
     }}
   }});
 
-  // Determine initial rendering and whether a flip sequence should play.
-  let lastSeenFlip = -1;
+  // Determine initial rendering and whether cover-open or summary skim animation should run.
+  let alreadyOpened = false;
   try {{
-    const rawFlip = window.sessionStorage.getItem(flipSeenKey);
-    if (rawFlip !== null) lastSeenFlip = parseInt(rawFlip, 10);
+    alreadyOpened = window.sessionStorage.getItem(openedKey) === '1';
   }} catch (e) {{}}
 
-  const isNewFlip = DATA.flipId > 0 && DATA.flipId !== lastSeenFlip;
-  if (isNewFlip) {{
+  if (DATA.mode === 'open' && !alreadyOpened) {{
     try {{
-      window.sessionStorage.setItem(flipSeenKey, String(DATA.flipId));
+      window.sessionStorage.setItem(openedKey, '1');
     }} catch (e) {{}}
-  }}
-
-  if (DATA.mode === 'open' && isNewFlip) {{
     setStatus('Opening document...', true);
     runCoverOpening();
-  }} else if (DATA.mode === 'traverse' && isNewFlip && DATA.targetPages.length) {{
-    renderSpread(spreadForPage(DATA.fromPage));
-    const uniqueSpreads = [];
-    for (const p of DATA.targetPages) {{
-      const sp = spreadForPage(p);
-      if (uniqueSpreads[uniqueSpreads.length - 1] !== sp) uniqueSpreads.push(sp);
-    }}
-    const restSp = spreadForPage(DATA.restPage || DATA.targetPages[0]);
-    setStatus(DATA.statusLabel || 'Reading cited pages...', true);
-    runSequence(uniqueSpreads, 900, 700, restSp, 'Cited page ' + (DATA.restPage || DATA.targetPages[0]));
-  }} else if (DATA.mode === 'jump' && isNewFlip && DATA.targetPages.length) {{
-    renderSpread(spreadForPage(DATA.fromPage));
-    const destSpread = spreadForPage(DATA.targetPages[0]);
-    setStatus(DATA.statusLabel || ('Jumping to Page ' + DATA.targetPages[0]), true);
-    runSequence([destSpread], 100, 700, destSpread, 'Page ' + DATA.targetPages[0]);
-  }} else if (DATA.mode === 'skim' && isNewFlip) {{
+  }} else if (DATA.mode === 'skim') {{
     renderSpread(0);
     const totalSp = maxSpreadIndex();
     const skimQueue = [];
@@ -914,13 +791,13 @@ mark.dm-hl.is-active {{
     }}
     if (!skimQueue.length && totalSp > 0) skimQueue.push(totalSp);
     setStatus(DATA.statusLabel || 'Reading document...', true);
-    runSequence(skimQueue, 120, 250, 0, 'Summary ready');
+    runSequence(skimQueue, 120, 250, 0, 'Ready');
   }} else {{
     // Unrelated rerun (theme toggle, tab change): preserve user's resting spread.
-    let initialSpread = spreadForPage(DATA.restPage || DATA.fromPage);
+    let initialSpread = spreadForPage(DATA.currentPage);
     try {{
       const saved = window.sessionStorage.getItem(storageKey);
-      if (saved !== null && DATA.mode === 'idle') {{
+      if (saved !== null) {{
         initialSpread = parseInt(saved, 10);
       }}
     }} catch (e) {{}}
@@ -939,12 +816,8 @@ def render_book_component(
     filename: str,
     file_type: str,
     doc_hash: str,
-    highlights: dict[int, list[dict[str, Any]]],
     theme: str,
-    from_page: int,
-    target_pages: list[int],
-    rest_page: int,
-    flip_id: int,
+    current_page: int = 1,
     mode: str = "idle",
     status_label: str = "",
     height: int = 760,
@@ -955,12 +828,8 @@ def render_book_component(
         filename=filename,
         file_type=file_type,
         doc_hash=doc_hash,
-        highlights=highlights,
         theme=theme,
-        from_page=from_page,
-        target_pages=target_pages,
-        rest_page=rest_page,
-        flip_id=flip_id,
+        current_page=current_page,
         mode=mode,
         status_label=status_label,
     )

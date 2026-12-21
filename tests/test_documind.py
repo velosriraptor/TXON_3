@@ -14,7 +14,6 @@ from streamlit.testing.v1 import AppTest
 
 from document_processor import DocumentProcessingError, process_uploaded_file
 from rag_pipeline import (
-    INSUFFICIENT_INFO_RESPONSE,
     APIKeyConfigError,
     DocuMindRAGPipeline,
     GeminiServiceError,
@@ -31,7 +30,7 @@ def build_valid_pdf_bytes(pages_text: list[str]) -> bytes:
     objects: list[bytes] = []
 
     objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
-    objects.append(b"")  # placeholder for /Pages
+    objects.append(b"")
     objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
 
     page_ids: list[int] = []
@@ -94,7 +93,6 @@ def test_txt_upload_pagination_and_chunk_offsets():
     assert len(doc.chunks) >= 4
     assert "DocuMind AI Overview" in doc.full_text
 
-    # Every chunk must point to exact character offsets inside its book page.
     pages_by_num = {p.page_number: p for p in doc.pages}
     for chunk in doc.chunks:
         assert chunk.page_number in pages_by_num
@@ -108,7 +106,7 @@ def test_pdf_upload_multipage_and_blank_page_preservation():
         [
             "Page one covers neural networks and gradient descent optimization.",
             "",
-            "Page three explains retrieval augmented generation and chunk overlap.",
+            "Page three explains document summaries and key takeaways.",
         ]
     )
     stream = io.BytesIO(pdf_bytes)
@@ -124,7 +122,7 @@ def test_pdf_upload_multipage_and_blank_page_preservation():
     assert doc.chunks[0].page_number == 1
     assert "gradient descent" in doc.chunks[0].text
     assert doc.chunks[1].page_number == 3
-    assert "retrieval augmented generation" in doc.chunks[1].text
+    assert "key takeaways" in doc.chunks[1].text
 
 
 @pytest.mark.parametrize(
@@ -147,7 +145,7 @@ def test_invalid_files_raise_clean_errors(filename: str, payload: bytes, expecte
     assert expected_fragment.lower() in str(exc_info.value).lower()
 
 
-def test_retrieval_and_qa_grounded_vs_unavailable():
+def test_summary_and_key_takeaways_generation():
     pdf_bytes = build_valid_pdf_bytes(
         [
             "Solar panels convert sunlight directly into electrical energy using photovoltaic cells.",
@@ -160,31 +158,8 @@ def test_retrieval_and_qa_grounded_vs_unavailable():
 
     pipeline = DocuMindRAGPipeline(doc, api_key="test-fake-key")
 
-    retrieved = pipeline.retriever.retrieve("How do solar panels generate electrical energy?", top_k=2)
-    assert retrieved[0].chunk.page_number == 1
-    assert retrieved[0].score > 0
-
     mock_client = MagicMock()
     with patch("rag_pipeline.genai.Client", return_value=mock_client):
-        mock_client.models.generate_content.return_value = SimpleNamespace(
-            text="Solar panels convert sunlight into electricity using photovoltaic cells."
-        )
-        qa_ok = pipeline.answer_question("How do solar panels work?")
-        assert qa_ok.has_answer is True
-        assert "photovoltaic cells" in qa_ok.answer
-        assert len(qa_ok.sources) >= 1
-
-        called_kwargs = mock_client.models.generate_content.call_args.kwargs
-        assert "ONLY using the facts explicitly stated" in called_kwargs["config"].system_instruction
-
-        mock_client.models.generate_content.return_value = SimpleNamespace(
-            text=INSUFFICIENT_INFO_RESPONSE
-        )
-        qa_missing = pipeline.answer_question("Who won the 2022 FIFA World Cup?")
-        assert qa_missing.has_answer is False
-        assert qa_missing.answer == INSUFFICIENT_INFO_RESPONSE
-        assert qa_missing.sources == []
-
         mock_client.models.generate_content.return_value = SimpleNamespace(
             text="Summary: The document explains solar photovoltaic cells and wind turbines."
         )
@@ -234,9 +209,16 @@ def test_no_hardcoded_colors_outside_theme_module():
     color_pattern = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgba?\(")
     for rel_path in ("app.py", "ui/layout.py", "ui/book.py"):
         source = (PROJECT_ROOT / rel_path).read_text(encoding="utf-8")
-        # Ignore URL fragments or non-color references; none should have hex/rgb colors.
         matches = color_pattern.findall(source)
         assert matches == [], f"Found hard-coded colors in {rel_path}: {matches}"
+
+
+def test_no_removed_chat_symbols_remain():
+    forbidden = ("chat_history", "pending_chat_question", "answer_question", "flip_id", "target_pages", "active_source")
+    for rel_path in ("app.py", "ui/layout.py", "ui/book.py", "rag_pipeline.py"):
+        source = (PROJECT_ROOT / rel_path).read_text(encoding="utf-8")
+        for sym in forbidden:
+            assert sym not in source, f"Found removed symbol '{sym}' in {rel_path}"
 
 
 def test_book_html_builds_for_both_themes():
@@ -249,14 +231,10 @@ def test_book_html_builds_for_both_themes():
             filename=doc.filename,
             file_type=doc.file_type,
             doc_hash=doc.file_hash,
-            highlights={2: [{"start_char": 0, "end_char": 6, "snippet": "Second", "active": True, "citation_num": 1}]},
             theme=theme_name,
-            from_page=1,
-            target_pages=[2],
-            rest_page=2,
-            flip_id=2,
-            mode="traverse",
-            status_label="Traversing...",
+            current_page=1,
+            mode="open",
+            status_label="Opened 2 pages",
         )
         assert expected_bg in html_out
         assert "book_test.pdf" in html_out
@@ -285,140 +263,37 @@ def test_widget_overrides_css_covers_dark_and_light():
         assert '.stApp [data-testid="stPopoverBody"]' not in css
 
 
-def test_streamlit_split_pane_app_interactions(monkeypatch):
-    """Verify empty state, theme toggle persistence, Q&A traversal, citation click, and cached insights."""
+def test_streamlit_summary_and_takeaways_workspace(monkeypatch):
+    """Verify empty state, staged Generate book flow, cached Summary/Key takeaways, and theme toggles."""
     monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key")
     app_path = PROJECT_ROOT / "app.py"
     at = AppTest.from_file(str(app_path), default_timeout=15)
     at.run()
     assert not at.exception
     assert at.session_state["theme"] == "dark"
+    assert len(at.chat_input) == 0
 
-    # Empty state suggestion chips must be disabled until a document loads.
-    disabled_chips = [b for b in at.button if b.label in {"Summarize this document", "List the key takeaways", "What are the deadlines?"}]
-    assert len(disabled_chips) == 3
-    assert all(b.disabled for b in disabled_chips)
+    empty_copy = " ".join(m.value for m in at.markdown)
+    assert "Upload a PDF or text file, read it as a book, and get a summary and key takeaways." in empty_copy
 
     # Toggle Dark -> Light on empty state.
-    theme_btn = [b for b in at.button if b.label == "Light"][0]
-    theme_btn.click().run()
+    [b for b in at.button if b.label == "Light"][0].click().run()
     assert not at.exception
     assert at.session_state["theme"] == "light"
 
-    # Load a 2-page PDF document into session state.
+    # Stage a 2-page PDF and verify no extraction occurs before clicking Generate book.
     pdf_bytes = build_valid_pdf_bytes(
         [
             "Page one introduces DocuMind AI and project milestones.",
             "Page two specifies that the final deadline is October 15.",
         ]
     )
-    doc = process_uploaded_file(io.BytesIO(pdf_bytes), filename="syllabus.pdf")
-    pipeline = DocuMindRAGPipeline(doc, api_key="test-fake-key")
-
-    mock_client = MagicMock()
-
-    def fake_generate_content(**kwargs):
-        prompt = kwargs.get("contents", "")
-        if "generate a clear, well-structured summary" in prompt.lower():
-            return SimpleNamespace(text="Concise summary of syllabus.pdf.")
-        if "extract the key takeaways" in prompt.lower():
-            return SimpleNamespace(text="- Introduces DocuMind AI.\n- Deadline is October 15.")
-        if "mars" in prompt.lower():
-            return SimpleNamespace(text=INSUFFICIENT_INFO_RESPONSE)
-        return SimpleNamespace(text="The final deadline is October 15.")
-
-    mock_client.models.generate_content.side_effect = fake_generate_content
-
-    with patch("rag_pipeline.genai.Client", return_value=mock_client):
-        at.session_state["doc_ready"] = True
-        at.session_state["processed_doc"] = doc
-        at.session_state["doc_hash"] = doc.file_hash
-        at.session_state["doc_cache"] = {doc.file_hash: {"doc": doc, "pipeline": pipeline}}
-        at.session_state["last_attempted_hash"] = doc.file_hash
-        at.session_state["rag_pipeline"] = pipeline
-        at.session_state["book"] = {
-            "current_page": 1,
-            "from_page": 1,
-            "target_pages": [1],
-            "active_source": None,
-            "flip_id": 1,
-            "rendered_flip_id": -1,
-            "mode": "open",
-            "status_label": "Opened 2 pages",
-        }
-        at.run()
-        assert not at.exception
-
-        # Ask a question answered on Page 2 -> book flips to Page 2.
-        at.chat_input[0].set_value("What is the final deadline?").run()
-        assert not at.exception
-        assert len(at.session_state["chat_history"]) == 2
-        assert "October 15" in at.session_state["chat_history"][1]["content"]
-        assert at.session_state["book"]["current_page"] == 2
-        flip_after_qa = at.session_state["book"]["flip_id"]
-
-        # Toggle Light -> Dark and verify document, chat history, and current book page persist without replaying flip.
-        dark_btn = [b for b in at.button if b.label == "Dark"][0]
-        dark_btn.click().run()
-        assert not at.exception
-        assert at.session_state["theme"] == "dark"
-        assert at.session_state["processed_doc"].filename == "syllabus.pdf"
-        assert len(at.session_state["chat_history"]) == 2
-        assert at.session_state["book"]["current_page"] == 2
-        assert at.session_state["book"]["flip_id"] == flip_after_qa
-
-        # Click citation pill to jump to Page 1 / Page 2.
-        pill_buttons = [b for b in at.button if b.label.startswith("[1] Page")]
-        assert len(pill_buttons) >= 1
-        pill_buttons[0].click().run()
-        assert not at.exception
-        assert at.session_state["book"]["flip_id"] == flip_after_qa + 1
-
-        # Ask an unanswerable question -> book does not flip.
-        flip_before_missing = at.session_state["book"]["flip_id"]
-        at.chat_input[0].set_value("What is the temperature on Mars?").run()
-        assert not at.exception
-        assert at.session_state["chat_history"][-1]["content"] == INSUFFICIENT_INFO_RESPONSE
-        assert at.session_state["chat_history"][-1]["sources"] == []
-        assert at.session_state["book"]["flip_id"] == flip_before_missing
-
-        # Generate Summary and Key Takeaways once, verify cached across reruns without extra API calls.
-        calls_before_summary = mock_client.models.generate_content.call_count
-        summary_btn = [b for b in at.button if b.label == "Generate Summary"][0]
-        summary_btn.click().run()
-        assert not at.exception
-        assert at.session_state["summary_text"] == "Concise summary of syllabus.pdf."
-        assert mock_client.models.generate_content.call_count == calls_before_summary + 1
-
-        # Unrelated rerun (theme toggle) must NOT regenerate summary.
-        [b for b in at.button if b.label == "Light"][0].click().run()
-        assert mock_client.models.generate_content.call_count == calls_before_summary + 1
-        assert at.session_state["summary_text"] == "Concise summary of syllabus.pdf."
-
-        takeaways_btn = [b for b in at.button if b.label == "Key Takeaways"][0]
-        takeaways_btn.click().run()
-        assert not at.exception
-        assert "Deadline is October 15" in at.session_state["takeaways_text"]
-
-
-def test_staged_upload_and_generate_book_flow(monkeypatch):
-    """Verify PDF and TXT staging does no extraction before 'Generate book', then caches and resets cleanly."""
-    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key")
-    app_path = PROJECT_ROOT / "app.py"
-    at = AppTest.from_file(str(app_path), default_timeout=15)
-    at.run()
-    assert not at.exception
-    assert at.session_state["doc_ready"] is False
-
-    pdf_bytes = build_valid_pdf_bytes(["Page one staged content.", "Page two staged content."])
-
-    # Stage a PDF directly via handle_uploaded_file semantics: ensure extraction/chunking do NOT run.
     with patch("app.extract_document_pages") as mock_extract, patch("app.build_processed_document") as mock_build:
         at.session_state["staged_file"] = {
-            "name": "staged_doc.pdf",
+            "name": "syllabus.pdf",
             "size": len(pdf_bytes),
             "bytes": pdf_bytes,
-            "hash": "hash_pdf_1",
+            "hash": "hash_syllabus",
             "page_count": 2,
             "source": "empty",
         }
@@ -426,49 +301,46 @@ def test_staged_upload_and_generate_book_flow(monkeypatch):
         assert not at.exception
         mock_extract.assert_not_called()
         mock_build.assert_not_called()
-        assert at.session_state["doc_ready"] is False
-        assert at.session_state["processed_doc"] is None
-        gen_btns = [b for b in at.button if b.label == "Generate book"]
-        assert len(gen_btns) == 1
+        gen_btn = [b for b in at.button if b.label == "Generate book"][0]
 
-    # Click "Generate book" -> processes PDF, sets doc_ready=True, opens book once.
-    gen_btns[0].click().run()
+    # Click Generate book -> builds document & opens book once.
+    gen_btn.click().run()
     assert not at.exception
     assert at.session_state["doc_ready"] is True
-    assert at.session_state["processed_doc"].filename == "staged_doc.pdf"
-    assert at.session_state["processed_doc"].page_count == 2
-    assert at.session_state["book"]["flip_id"] == 1
-    assert at.session_state["book"]["rendered_flip_id"] == 1
+    assert at.session_state["processed_doc"].filename == "syllabus.pdf"
+    assert at.session_state["book"]["mode"] == "idle"
+    assert [t.label for t in at.tabs] == ["Summary", "Key takeaways"]
 
-    # Theme toggle does not reprocess or replay the opening animation.
-    with patch("app.extract_document_pages") as mock_extract_rerun:
-        [b for b in at.button if b.label == "Light"][0].click().run()
-        mock_extract_rerun.assert_not_called()
-        assert at.session_state["doc_ready"] is True
-        assert at.session_state["book"]["flip_id"] == 1
+    mock_client = MagicMock()
 
-    # Now stage a TXT file and verify previous doc_ready/book/caches reset before clicking Generate book.
-    txt_bytes = b"Hello from a staged TXT document.\n\nSecond paragraph."
-    at.session_state["doc_ready"] = False
-    at.session_state["doc_cache"] = {}
-    at.session_state["processed_doc"] = None
-    at.session_state["rag_pipeline"] = None
-    at.session_state["chat_history"] = []
-    at.session_state["summary_text"] = None
-    at.session_state["takeaways_text"] = None
-    at.session_state["staged_file"] = {
-        "name": "staged_notes.txt",
-        "size": len(txt_bytes),
-        "bytes": txt_bytes,
-        "hash": "hash_txt_2",
-        "page_count": None,
-        "source": "replace",
-    }
-    at.run()
-    assert not at.exception
-    assert at.session_state["doc_ready"] is False
-    [b for b in at.button if b.label == "Generate book"][0].click().run()
-    assert not at.exception
-    assert at.session_state["doc_ready"] is True
-    assert at.session_state["processed_doc"].filename == "staged_notes.txt"
-    assert at.session_state["processed_doc"].file_type == "txt"
+    def fake_generate_content(**kwargs):
+        prompt = kwargs.get("contents", "")
+        if "generate a clear, well-structured summary" in prompt.lower():
+            return SimpleNamespace(text="Concise summary of syllabus.pdf.")
+        return SimpleNamespace(text="- Introduces DocuMind AI.\n- Deadline is October 15.")
+
+    mock_client.models.generate_content.side_effect = fake_generate_content
+
+    with patch("rag_pipeline.genai.Client", return_value=mock_client):
+        # Generate Summary once, verify cached across reruns without calling Gemini again.
+        summary_btn = [b for b in at.button if b.label == "Generate summary"][0]
+        summary_btn.click().run()
+        assert not at.exception
+        assert at.session_state["summary_text"] == "Concise summary of syllabus.pdf."
+        assert mock_client.models.generate_content.call_count == 1
+        assert len([b for b in at.button if b.label == "Regenerate"]) >= 1
+
+        # Toggle Light -> Dark and verify document, book page, and cached summary persist without regenerating.
+        [b for b in at.button if b.label == "Dark"][0].click().run()
+        assert not at.exception
+        assert at.session_state["theme"] == "dark"
+        assert at.session_state["processed_doc"].filename == "syllabus.pdf"
+        assert at.session_state["summary_text"] == "Concise summary of syllabus.pdf."
+        assert mock_client.models.generate_content.call_count == 1
+
+        # Generate Key takeaways once and verify cached.
+        takeaways_btn = [b for b in at.button if b.label == "Generate key takeaways"][0]
+        takeaways_btn.click().run()
+        assert not at.exception
+        assert "Deadline is October 15" in at.session_state["takeaways_text"]
+        assert mock_client.models.generate_content.call_count == 2

@@ -1,30 +1,29 @@
 # DocuMind AI – Your Intelligent Document Assistant
 
-**TXON Generative AI Internship – Week 03, Task 03: Chat with Your Notes (Simple Document Q&A)**
+**TXON Generative AI Internship – Week 03, Task 03**
 
-DocuMind AI is an interactive split-pane Streamlit web application powered by the Google Gemini API. Upload any PDF or TXT document to read through a realistic 3D Document Book on the left while asking strictly document-grounded questions, inspecting highlighted citations, and generating cached summaries and key takeaways on the right.
+Upload a PDF or text file, read it as a book, and get a summary and key takeaways.
 
 ---
 
 ## Features
 
-- **Split-Pane Workspace:** A slim top bar, an interactive 3D Document Book (`st.columns([1.15, 1])`) on the left, and a tabbed AI assistant (`Chat`, `Summary`, `Key takeaways`) on the right.
+- **Split-Pane Workspace:** A slim top bar, an interactive 3D Document Book (`st.columns([1.15, 1])`) on the left, and a two-tab insights pane (`Summary` and `Key takeaways`, with `Summary` as the default) on the right.
+- **Explicit Generate Workflow:** Uploading a PDF or TXT file stages only its metadata and shows a **Generate book** button before running text extraction and book preparation.
 - **Dark & Light Themes:** Toggleable Dark (default) and Light modes powered by CSS custom properties in `ui/theme.py` with WCAG AA contrast and Google Fonts (`Space Grotesk`, `Inter`, `JetBrains Mono`, `Source Serif 4`).
-- **3D Document Book & AI Traversal:**
+- **3D Document Book:**
   - PDFs paginate 1:1 with PDF pages (showing `"No extractable text on this page"` for blank/scanned pages); TXT files paginate at ~1,800 characters on paragraph/sentence boundaries.
-  - Plays a 3D cover-opening animation on upload, sequential page-flip traversal across cited pages when the AI answers, passage highlighting using exact character offsets, quick page skimming during insight generation, and instant citation-pill jumping.
+  - Plays a 3D cover-opening animation on generation, quickly pages through the document while generating summaries or key takeaways before resting on the first spread, and supports button and keyboard-arrow navigation.
   - Respects `prefers-reduced-motion`, virtualizes page DOM rendering for long documents, and switches to single-page mode below 700px.
-- **Strictly Grounded AI Q&A:** Answers strictly from retrieved chunks. When the document lacks sufficient evidence, it responds:
-  > *"The uploaded document does not contain sufficient information to answer this question."*
-- **Cached Insights:** **Summary** and **Key takeaways** generate once per document and persist across reruns with an explicit **Regenerate** option.
+- **Cached Insights:** **Summary** and **Key takeaways** generate once per document strictly from its text and persist across reruns with an explicit **Regenerate** option.
 
 ---
 
 ## Theme & Book Component Architecture
 
 - **`ui/theme.py`**: Defines all Dark and Light color tokens (`--dm-bg`, `--dm-surface`, `--dm-surface-2`, `--dm-border`, `--dm-text`, `--dm-muted`, `--dm-accent`, `--dm-success`, `--dm-warning`, `--dm-paper`, `--dm-paper-text`) in a single dictionary, injects them as CSS variables alongside Google Fonts, and hides default Streamlit chrome.
-- **`ui/book.py`**: Renders a self-contained vanilla HTML/CSS/JS component inside `streamlit.components.v1.html` (no external JS dependencies). Because Streamlit iframes are one-way (Python → iframe), `app.py` tracks `st.session_state["book"] = {"current_page", "from_page", "target_pages", "active_source", "flip_id", "rendered_flip_id", "mode"}`. Each animation dispatches once per unique `flip_id`, while unrelated reruns (theme toggle, tab switch) pass `mode="idle"` and preserve the current spread.
-- **`ui/layout.py`**: Renders the single-row top bar (file chip, `Replace` popover, status strip, API status pill, theme toggle, Settings popover), centered empty-state drop zone, and split-pane assistant tabs.
+- **`ui/book.py`**: Renders a self-contained vanilla HTML/CSS/JS component inside `streamlit.components.v1.html` (no external JS dependencies). `app.py` tracks `st.session_state["book"] = {"current_page", "mode", "status_label"}`, resetting transient `"open"` and `"skim"` modes back to `"idle"` after dispatch so unrelated reruns (theme toggle, tab switch) preserve the current spread without replaying animations.
+- **`ui/layout.py`**: Renders the single-row top bar (file chip, `Replace` popover, status strip, API status pill, theme toggle, Settings popover), centered empty-state drop zone with the **Generate book** card, and split-pane **Summary** and **Key takeaways** tabs.
 
 ---
 
@@ -40,8 +39,8 @@ TXON_3/
 │   ├── book.py              # Self-contained 3D open-book HTML/CSS/JS component
 │   └── layout.py            # Top bar, empty state, and split-pane UI
 ├── app.py                   # Entry point & session state orchestration
-├── document_processor.py    # PDF/TXT extraction, pagination, and chunk offsets
-├── rag_pipeline.py          # Retrieval engine, Gemini API client, Q&A, summary & takeaways
+├── document_processor.py    # PDF/TXT extraction, pagination, and chunking
+├── rag_pipeline.py          # Gemini API client, summary & key takeaways
 ├── tests/
 │   └── test_documind.py     # Automated pytest suite
 ├── requirements.txt         # Python dependencies
